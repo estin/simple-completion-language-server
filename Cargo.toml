@@ -1,7 +1,14 @@
+[workspace]
+members = ["scls-core", "scls-lsp"]
+resolver = "3"
+
 [package]
-name = "simple-completion-language-server"
+name = "scls"
+description = "Standalone LSP executable for simple-completion-language-server"
 version = "0.1.0"
-edition = "2021"
+edition.workspace = true
+license = "MIT"
+repository = "https://github.com/estin/simple-completion-language-server"
 
 [[bin]]
 name = "simple-completion-language-server"
@@ -9,28 +16,56 @@ path = "src/main.rs"
 
 [features]
 default = []
-citation = ["regex-cursor", "biblatex"]
+citation = ["scls-core/citation", "scls-lsp/citation"]
 
 [dependencies]
 anyhow = "1.0"
-ropey = "1.6"
-aho-corasick = "1.1"
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "io-std", "macros"] }
-tower-lsp-server = { version = "0.23", features = ["runtime-tokio"] }
-serde = { version = "1", features = ["serde_derive"] }
-serde_json = { version = "1" }
-caseless = "0.2"
-toml = "1.1"
 etcetera = "0.11"
+scls-core = { path = "scls-core", version = "0.1.0" }
+scls-lsp = { path = "scls-lsp", version = "0.1.0" }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "io-std", "macros"] }
+toml = "1.1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+tracing-appender = "0.2"
 xshell = "0.2"
 
-# citation completion
-regex-cursor = { version = "0.1", optional = true }
-biblatex = { version = "0.12", optional = true }
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/estin/simple-completion-language-server"
 
+[workspace.dependencies]
+anyhow = "1.0"
+async-trait = "0.1"
+aho-corasick = "1.1"
+caseless = "0.2"
+ropey = "1.6"
+serde = { version = "1", features = ["serde_derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "io-std", "macros"] }
+toml = "1.1"
 tracing = "0.1"
-tracing-subscriber = { version =  "0.3", features = ["env-filter", "fmt"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 tracing-appender = "0.2"
+tower-lsp-server = { version = "0.23", features = ["runtime-tokio"] }
+etcetera = "0.11"
+xshell = "0.2"
+biblatex = "0.12"
+regex-cursor = "0.1"
 
-[dev-dependencies]
-test-log = { version = "0.2", default-features = false, features = ["trace"] }
+[lints]
+workspace = true
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+missing_errors_doc = { level = "allow", priority = 1 }
+missing_panics_doc = { level = "allow", priority = 1 }

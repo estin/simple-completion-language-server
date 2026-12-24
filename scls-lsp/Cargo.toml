@@ -1,0 +1,27 @@
+[package]
+name = "scls-lsp"
+description = "Language Server Protocol adapter for scls-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+citation = ["scls-core/citation"]
+
+[dependencies]
+anyhow.workspace = true
+ropey.workspace = true
+scls-core = { path = "../scls-core", version = "0.1.0" }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+tower-lsp-server.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+test-log = { version = "0.2", default-features = false, features = ["trace"] }
+
+[lints]
+workspace = true

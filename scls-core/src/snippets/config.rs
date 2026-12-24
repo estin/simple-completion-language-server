@@ -1,6 +1,5 @@
 use crate::snippets::external::ExternalSnippets;
 use crate::snippets::vscode::VSSnippetsConfig;
-use crate::StartOptions;
 use anyhow::Result;
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
@@ -48,15 +47,15 @@ where
     }
 }
 
-pub fn load_snippets(start_options: &StartOptions) -> Result<Vec<Snippet>> {
-    let mut snippets = load_snippets_from_path(&start_options.snippets_path, &None)?;
+pub fn load_snippets(
+    snippets_path: &Path,
+    external_snippets_config_path: &Path,
+) -> Result<Vec<Snippet>> {
+    let mut snippets = load_snippets_from_path(&snippets_path.to_path_buf(), &None)?;
 
-    tracing::info!(
-        "Try read config from: {:?}",
-        start_options.external_snippets_config_path
-    );
+    tracing::info!("Try read config from: {:?}", external_snippets_config_path);
 
-    let path = std::path::Path::new(&start_options.external_snippets_config_path);
+    let path = std::path::Path::new(external_snippets_config_path);
 
     if path.exists() {
         let Some(base_path) = path.parent() else {
@@ -175,7 +174,7 @@ pub fn load_snippets_from_file(
             })
             .map_err(|e| anyhow::anyhow!(e)),
         _ => {
-            anyhow::bail!("Unsupported snipptes format: {path:?}")
+            anyhow::bail!("Unsupported snipptes format: {}", path.display())
         }
     };
 
@@ -218,13 +217,12 @@ pub fn load_snippets_from_path(
                 let path = entry.path();
                 if path.is_dir() {
                     continue;
-                };
+                }
 
                 match load_snippets_from_file(&path, scope) {
                     Ok(r) => snippets.extend(r),
                     Err(e) => {
                         tracing::error!("On read snippets from {path:?}: {e}");
-                        continue;
                     }
                 }
             }
@@ -244,7 +242,7 @@ pub fn load_unicode_input_from_file(path: &std::path::PathBuf) -> Result<Vec<(St
         Some("toml") => toml::from_str::<HashMap<String, String>>(&content)
             .map(|sc| sc.into_iter().collect())?,
         _ => {
-            anyhow::bail!("Unsupported unicode format: {path:?}")
+            anyhow::bail!("Unsupported unicode format: {}", path.display())
         }
     };
 
@@ -266,13 +264,12 @@ pub fn load_unicode_input_from_path(
                     let path = entry.path();
                     if path.is_dir() {
                         continue;
-                    };
+                    }
 
                     match load_unicode_input_from_file(&path) {
                         Ok(r) => result.extend(r),
                         Err(e) => {
                             tracing::error!("On read 'unicode input' config from {path:?}: {e}");
-                            continue;
                         }
                     }
                 }

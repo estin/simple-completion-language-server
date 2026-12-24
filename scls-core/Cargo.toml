@@ -1,0 +1,31 @@
+[package]
+name = "scls-core"
+description = "Editor-agnostic completion engine: words, snippets, paths, unicode input and citations"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+citation = ["dep:regex-cursor", "dep:biblatex"]
+
+[dependencies]
+aho-corasick.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+caseless.workspace = true
+ropey.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+tracing.workspace = true
+
+biblatex = { workspace = true, optional = true }
+regex-cursor = { workspace = true, optional = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true

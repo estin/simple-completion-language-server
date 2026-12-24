@@ -1,34 +1,47 @@
-use etcetera::base_strategy::{choose_base_strategy, BaseStrategy};
+use anyhow::Context as _;
+use etcetera::base_strategy::{BaseStrategy, choose_base_strategy};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
-use xshell::{cmd, Shell};
+use xshell::{Shell, cmd};
 
-use simple_completion_language_server::{
-    server,
-    snippets::config::{load_snippets, load_unicode_input_from_path},
-    snippets::external::ExternalSnippets,
-    StartOptions,
-};
+use scls_core::snippets::config::{load_snippets, load_unicode_input_from_path};
+use scls_core::snippets::external::ExternalSnippets;
+use scls_lsp::server;
 
-async fn serve(start_options: &StartOptions) {
+struct StartOptions {
+    pub home_dir: String,
+    pub external_snippets_config_path: std::path::PathBuf,
+    pub snippets_path: std::path::PathBuf,
+    pub unicode_input_path: std::path::PathBuf,
+}
+
+async fn serve(start_options: &StartOptions) -> anyhow::Result<()> {
     let _guard = if let Ok(log_file) = &std::env::var("LOG_FILE") {
         let log_file = std::path::Path::new(log_file);
-        let file_appender = tracing_appender::rolling::never(
-            log_file
-                .parent()
-                .expect("Failed to parse LOG_FILE parent part"),
-            log_file
-                .file_name()
-                .expect("Failed to parse LOG_FILE file_name part"),
-        );
-        let (non_blocking, _guard) = tracing_appender::non_blocking(file_appender);
+        let file_appender = tracing_appender::rolling::RollingFileAppender::builder()
+            .rotation(tracing_appender::rolling::Rotation::NEVER)
+            .filename_prefix(
+                log_file
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .context("LOG_FILE must have a file name")?,
+            )
+            .build(
+                log_file
+                    .parent()
+                    .context("LOG_FILE must have a parent path")?,
+            )
+            .context("Failed to open LOG_FILE")?;
+        let (non_blocking, guard) = tracing_appender::non_blocking(file_appender);
         tracing_subscriber::registry()
             .with(tracing_subscriber::EnvFilter::new(
-                std::env::var("RUST_LOG")
-                    .unwrap_or_else(|_| "info,simple-completion-language-server=info".into()),
+                std::env::var("RUST_LOG").unwrap_or_else(|_| {
+                    "info,simple-completion-language-server=info,scls_core=info,scls_lsp=info"
+                        .into()
+                }),
             ))
             .with(tracing_subscriber::fmt::layer().with_writer(non_blocking))
             .init();
-        Some(_guard)
+        Some(guard)
     } else {
         None
     };
@@ -36,7 +49,11 @@ async fn serve(start_options: &StartOptions) {
     let stdin = tokio::io::stdin();
     let stdout = tokio::io::stdout();
 
-    let snippets = load_snippets(start_options).unwrap_or_else(|e| {
+    let snippets = load_snippets(
+        &start_options.snippets_path,
+        &start_options.external_snippets_config_path,
+    )
+    .unwrap_or_else(|e| {
         tracing::error!("On read snippets: {e}");
         Vec::new()
     });
@@ -44,7 +61,7 @@ async fn serve(start_options: &StartOptions) {
     let unicode_input = load_unicode_input_from_path(&start_options.unicode_input_path)
         .unwrap_or_else(|e| {
             tracing::error!("On read 'unicode input' config: {e}");
-            Default::default()
+            Vec::new()
         });
 
     server::start(
@@ -55,6 +72,7 @@ async fn serve(start_options: &StartOptions) {
         start_options.home_dir.clone(),
     )
     .await;
+    Ok(())
 }
 
 fn help() {
@@ -119,7 +137,10 @@ fn fetch_external_snippets(start_options: &StartOptions) -> anyhow::Result<()> {
 }
 
 fn validate_snippets(start_options: &StartOptions) -> anyhow::Result<()> {
-    let snippets = load_snippets(start_options)?;
+    let snippets = load_snippets(
+        &start_options.snippets_path,
+        &start_options.external_snippets_config_path,
+    )?;
     tracing::info!("Successful. Total: {}", snippets.len());
     Ok(())
 }
@@ -131,10 +152,10 @@ fn validate_unicode_input(start_options: &StartOptions) -> anyhow::Result<()> {
 }
 
 #[tokio::main]
-async fn main() {
+async fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
 
-    let strategy = choose_base_strategy().expect("Unable to find the config directory!");
+    let strategy = choose_base_strategy().context("Unable to find the config directory")?;
     let mut config_dir = strategy.config_dir();
     let config_subdirectory_name =
         std::env::var("SCLS_CONFIG_SUBDIRECTORY").unwrap_or_else(|_| "helix".to_owned());
@@ -142,31 +163,34 @@ async fn main() {
 
     let start_options = StartOptions {
         home_dir: etcetera::home_dir()
-            .expect("Unable to get home dir!")
+            .context("Unable to get home directory")?
             .to_str()
-            .expect("Unable to get home dir as string!")
+            .context("Home directory is not valid UTF-8")?
             .to_string(),
-        snippets_path: std::env::var("SNIPPETS_PATH")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|_| {
+        snippets_path: std::env::var("SNIPPETS_PATH").map_or_else(
+            |_| {
                 let mut filepath = config_dir.clone();
                 filepath.push("snippets");
                 filepath
-            }),
-        external_snippets_config_path: std::env::var("EXTERNAL_SNIPPETS_CONFIG")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|_| {
+            },
+            std::path::PathBuf::from,
+        ),
+        external_snippets_config_path: std::env::var("EXTERNAL_SNIPPETS_CONFIG").map_or_else(
+            |_| {
                 let mut filepath = config_dir.clone();
                 filepath.push("external-snippets.toml");
                 filepath
-            }),
-        unicode_input_path: std::env::var("UNICODE_INPUT_PATH")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|_| {
+            },
+            std::path::PathBuf::from,
+        ),
+        unicode_input_path: std::env::var("UNICODE_INPUT_PATH").map_or_else(
+            |_| {
                 let mut filepath = config_dir.clone();
                 filepath.push("unicode-input");
                 filepath
-            }),
+            },
+            std::path::PathBuf::from,
+        ),
     };
 
     match args.len() {
@@ -174,29 +198,30 @@ async fn main() {
             tracing_subscriber::registry()
                 .with(tracing_subscriber::EnvFilter::new(
                     std::env::var("RUST_LOG")
-                        .unwrap_or_else(|_| "info,simple-completion-language-server=info".into()),
+                        .unwrap_or_else(|_| "info,simple-completion-language-server=info,scls_core=info,scls_lsp=info".into()),
                 ))
                 .with(tracing_subscriber::fmt::layer())
                 .init();
 
-            let cmd = args[1].parse::<String>().expect("command required");
+            let cmd = args[1].as_str();
 
             if cmd.contains("-h") || cmd.contains("help") {
                 help();
-                return;
+                return Ok(());
             }
 
-            match cmd.as_str() {
+            match cmd {
                 "fetch-external-snippets" => fetch_external_snippets(&start_options)
-                    .expect("Failed to fetch external snippets"),
+                    .context("Failed to fetch external snippets")?,
                 "validate-snippets" => {
-                    validate_snippets(&start_options).expect("Failed to validate snippets")
+                    validate_snippets(&start_options).context("Failed to validate snippets")?;
                 }
                 "validate-unicode-input" => validate_unicode_input(&start_options)
-                    .expect("Failed to validate 'unicode input' config"),
+                    .context("Failed to validate unicode input config")?,
                 _ => help(),
             }
         }
-        _ => serve(&start_options).await,
-    };
+        _ => serve(&start_options).await?,
+    }
+    Ok(())
 }

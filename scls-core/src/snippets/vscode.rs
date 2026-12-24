@@ -1,4 +1,4 @@
-use crate::Snippet;
+use crate::snippets::Snippet;
 use serde::Deserialize;
 use std::collections::HashMap;
 
@@ -24,6 +24,7 @@ pub struct VSCodeSnippet {
 }
 
 impl VSCodeSnippet {
+    #[must_use]
     pub fn prefix(self, prefix: String) -> Self {
         Self {
             prefix: Some(VSCodeSnippetValue::Single(prefix)),

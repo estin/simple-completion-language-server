@@ -1,4 +1,6 @@
-use simple_completion_language_server::{ac_searcher, search, server, snippets, RopeReader};
+use anyhow::Context as _;
+use scls_core::{RopeReader, ac_searcher, search, snippets};
+use scls_lsp::server;
 use std::io::Read;
 
 use std::pin::Pin;
@@ -49,9 +51,9 @@ impl AsyncWrite for AsyncOut {
         buf: &[u8],
     ) -> Poll<std::io::Result<usize>> {
         let tx = self.get_mut();
-        let value = String::from_utf8(buf.to_vec()).unwrap();
+        let value = std::str::from_utf8(buf).map_err(std::io::Error::other)?;
         tracing::debug!("write value: {value:?}");
-        let _ = tx.0.send(value);
+        let _ = tx.0.send(value.to_owned());
         Poll::Ready(Ok(buf.len()))
     }
 
@@ -73,7 +75,7 @@ struct TestContext {
 
 impl Default for TestContext {
     fn default() -> Self {
-        TestContext::new(Default::default(), Default::default(), Default::default())
+        TestContext::new(Vec::new(), Vec::new(), String::new())
     }
 }
 
@@ -91,7 +93,7 @@ impl TestContext {
         let async_out = AsyncOut(tx);
 
         let server = tokio::spawn(async move {
-            server::start(async_in, async_out, snippets, unicode_input, home_dir).await
+            server::start(async_in, async_out, snippets, unicode_input, home_dir).await;
         });
 
         let client = tokio::spawn(async move {
@@ -113,14 +115,14 @@ impl TestContext {
         }
     }
 
-    pub async fn send_all(&mut self, messages: &[&str]) -> anyhow::Result<()> {
+    pub fn send_all(&mut self, messages: &[&str]) -> anyhow::Result<()> {
         for message in messages {
-            self.send(&jsonrpc::Request::from_str(message)?).await?;
+            self.send(&jsonrpc::Request::from_str(message)?)?;
         }
         Ok(())
     }
 
-    pub async fn send(&mut self, request: &jsonrpc::Request) -> anyhow::Result<()> {
+    pub fn send(&mut self, request: &jsonrpc::Request) -> anyhow::Result<()> {
         self.request_tx
             .send(encode_message(None, &serde_json::to_string(request)?))?;
         Ok(())
@@ -154,7 +156,7 @@ impl TestContext {
         &mut self,
         request: &jsonrpc::Request,
     ) -> anyhow::Result<R> {
-        self.send(request).await?;
+        self.send(request)?;
         self.recv().await
     }
 
@@ -164,9 +166,7 @@ impl TestContext {
             .params(serde_json::json!({"capabilities":{}}))
             .finish();
 
-        let _ = self
-            .request::<ls_types::InitializeResult>(&request)
-            .await?;
+        let _ = self.request::<ls_types::InitializeResult>(&request).await?;
 
         Ok(())
     }
@@ -198,11 +198,11 @@ fn chunks_by_words() -> anyhow::Result<()> {
             continue;
         }
 
-        let last_word = text.split(" ").last().unwrap();
+        let last_word = text.split(' ').next_back().context("Expected a word")?;
 
         assert_eq!(last_word, "word");
     }
-    let words = whole_text.trim().split(" ");
+    let words = whole_text.trim().split(' ');
     assert_eq!(words.clone().count(), 1000);
 
     Ok(())
@@ -215,17 +215,32 @@ fn words_search() -> anyhow::Result<()> {
     let mut words = std::collections::HashSet::new();
 
     let prefix = "BTA";
-    search(prefix, &doc, &ac_searcher(prefix, false)?, &mut words, false)?;
+    search(
+        prefix,
+        &doc,
+        &ac_searcher(prefix, false)?,
+        &mut words,
+        false,
+    )?;
     assert_eq!(
-        words.iter().next().map(|v| v.as_str()),
+        words.iter().next().map(std::string::String::as_str),
         Some("btask_timeout")
     );
 
     words.clear();
 
     let prefix = "logge";
-    search(prefix, &doc, &ac_searcher(prefix, false)?, &mut words, false)?;
-    assert_eq!(words.iter().next().map(|v| v.as_str()), Some("loggers"));
+    search(
+        prefix,
+        &doc,
+        &ac_searcher(prefix, false)?,
+        &mut words,
+        false,
+    )?;
+    assert_eq!(
+        words.iter().next().map(std::string::String::as_str),
+        Some("loggers")
+    );
 
     Ok(())
 }
@@ -239,7 +254,10 @@ fn words_search_case_sensitive() -> anyhow::Result<()> {
     // case-sensitive: lowercase prefix matches only lowercase word
     search("w", &doc, &ac_searcher("w", true)?, &mut words, true)?;
     assert_eq!(
-        words.iter().map(|v| v.as_str()).collect::<Vec<_>>(),
+        words
+            .iter()
+            .map(std::string::String::as_str)
+            .collect::<Vec<_>>(),
         vec!["word"]
     );
 
@@ -248,7 +266,10 @@ fn words_search_case_sensitive() -> anyhow::Result<()> {
     // case-sensitive: uppercase prefix matches only uppercase word
     search("W", &doc, &ac_searcher("W", true)?, &mut words, true)?;
     assert_eq!(
-        words.iter().map(|v| v.as_str()).collect::<Vec<_>>(),
+        words
+            .iter()
+            .map(std::string::String::as_str)
+            .collect::<Vec<_>>(),
         vec!["Word"]
     );
 
@@ -301,12 +322,12 @@ async fn completion() -> anyhow::Result<()> {
             }
         }
     ))?)?;
-    context.send(&request).await?;
+    context.send(&request)?;
 
     context.send_all(&[
         r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"languageId":"python","text":"hello\nhe","uri":"file:///tmp/main.py","version":0}}}"#,
         r#"{"jsonrpc":"2.0","method":"textDocument/completion","params":{"position":{"character":2,"line":1},"textDocument":{"uri":"file:///tmp/main.py"}},"id":3}"#
-    ]).await?;
+    ])?;
 
     let response = context.recv::<ls_types::CompletionResponse>().await?;
 
@@ -323,7 +344,7 @@ async fn completion() -> anyhow::Result<()> {
     context.send_all(&[
         r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"languageId":"python","text":"hello\nel","uri":"file:///tmp/main2.py","version":0}}}"#,
         r#"{"jsonrpc":"2.0","method":"textDocument/completion","params":{"position":{"character":2,"line":1},"textDocument":{"uri":"file:///tmp/main2.py"}},"id":3}"#
-    ]).await?;
+    ])?;
 
     let response = context.recv::<ls_types::CompletionResponse>().await?;
 
@@ -353,13 +374,13 @@ async fn completion_case_sensitive() -> anyhow::Result<()> {
             }
         }
     ))?)?;
-    context.send(&request).await?;
+    context.send(&request)?;
 
     // "he" must not match "Hello" when case-sensitive
     context.send_all(&[
         r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"languageId":"python","text":"Hello\nhe","uri":"file:///tmp/main.py","version":0}}}"#,
         r#"{"jsonrpc":"2.0","method":"textDocument/completion","params":{"position":{"character":2,"line":1},"textDocument":{"uri":"file:///tmp/main.py"}},"id":3}"#
-    ]).await?;
+    ])?;
 
     let response = context.recv::<ls_types::CompletionResponse>().await?;
 
@@ -388,13 +409,13 @@ async fn completion_prioritizes_exact_case() -> anyhow::Result<()> {
             }
         }
     ))?)?;
-    context.send(&request).await?;
+    context.send(&request)?;
 
     // both "Hello" and "hello" match "he", but "hello" is an exact-case match
     context.send_all(&[
         r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"languageId":"python","text":"Hello hello\nhe","uri":"file:///tmp/main.py","version":0}}}"#,
         r#"{"jsonrpc":"2.0","method":"textDocument/completion","params":{"position":{"character":2,"line":1},"textDocument":{"uri":"file:///tmp/main.py"}},"id":3}"#
-    ]).await?;
+    ])?;
 
     let response = context.recv::<ls_types::CompletionResponse>().await?;
 
@@ -435,12 +456,12 @@ async fn completion_by_quoted_word() -> anyhow::Result<()> {
             }
         }
     ))?)?;
-    context.send(&request).await?;
+    context.send(&request)?;
 
     context.send_all(&[
         r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"languageId":"python","text":"function(\"hello\")\nhe","uri":"file:///tmp/main.py","version":0}}}"#,
         r#"{"jsonrpc":"2.0","method":"textDocument/completion","params":{"position":{"character":2,"line":1},"textDocument":{"uri":"file:///tmp/main.py"}},"id":3}"#
-    ]).await?;
+    ])?;
 
     let response = context.recv::<ls_types::CompletionResponse>().await?;
 
@@ -474,14 +495,14 @@ async fn snippets() -> anyhow::Result<()> {
                 description: None,
             },
         ],
-        Default::default(),
-        Default::default(),
+        Vec::new(),
+        String::new(),
     );
     context.initialize().await?;
     context.send_all(&[
         r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"languageId":"python","text":"ma","uri":"file:///tmp/main.py","version":0}}}"#,
         r#"{"jsonrpc":"2.0","method":"textDocument/completion","params":{"position":{"character":2,"line":0},"textDocument":{"uri":"file:///tmp/main.py"}},"id":3}"#
-    ]).await?;
+    ])?;
 
     let response = context.recv::<ls_types::CompletionResponse>().await?;
 
@@ -495,7 +516,7 @@ async fn snippets() -> anyhow::Result<()> {
             .into_iter()
             .filter_map(|i| i.text_edit.and_then(|l| match l {
                 ls_types::CompletionTextEdit::InsertAndReplace(t) => Some(t.new_text),
-                _ => None,
+                ls_types::CompletionTextEdit::Edit(_) => None,
             }))
             .collect::<Vec<_>>(),
         vec!["def main(): pass"]
@@ -516,8 +537,8 @@ async fn did_change_full_document_replacement() -> anyhow::Result<()> {
             body: "do i = 1, n".to_string(),
             description: None,
         }],
-        Default::default(),
-        Default::default(),
+        Vec::new(),
+        String::new(),
     );
     context.initialize().await?;
 
@@ -528,7 +549,7 @@ async fn did_change_full_document_replacement() -> anyhow::Result<()> {
         r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"languageId":"fortran","text":"program p\n  implicit none\n  integer :: i\nend program p\n","uri":"file:///tmp/main.f90","version":0}}}"#,
         r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///tmp/main.f90","version":1},"contentChanges":[{"text":"program p\n  implicit none\n  integer :: i\n  do\nend program p\n"}]}}"#,
         r#"{"jsonrpc":"2.0","method":"textDocument/completion","params":{"position":{"character":3,"line":3},"textDocument":{"uri":"file:///tmp/main.f90"}},"id":3}"#
-    ]).await?;
+    ])?;
 
     let response = context.recv::<ls_types::CompletionResponse>().await?;
 
@@ -541,7 +562,7 @@ async fn did_change_full_document_replacement() -> anyhow::Result<()> {
             .into_iter()
             .filter_map(|i| i.text_edit.and_then(|l| match l {
                 ls_types::CompletionTextEdit::InsertAndReplace(t) => Some(t.new_text),
-                _ => None,
+                ls_types::CompletionTextEdit::Edit(_) => None,
             }))
             .collect::<Vec<_>>(),
         vec!["do i = 1, n"]
@@ -567,8 +588,8 @@ async fn snippets_prioritize_exact_case() -> anyhow::Result<()> {
                 description: None,
             },
         ],
-        Default::default(),
-        Default::default(),
+        Vec::new(),
+        String::new(),
     );
     context.initialize().await?;
 
@@ -585,13 +606,13 @@ async fn snippets_prioritize_exact_case() -> anyhow::Result<()> {
             }
         }
     ))?)?;
-    context.send(&request).await?;
+    context.send(&request)?;
 
     // both "TODO" and "tod" match "tod", but "tod" is an exact-case match
     context.send_all(&[
         r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"languageId":"python","text":"tod","uri":"file:///tmp/main.py","version":0}}}"#,
         r#"{"jsonrpc":"2.0","method":"textDocument/completion","params":{"position":{"character":3,"line":0},"textDocument":{"uri":"file:///tmp/main.py"}},"id":3}"#
-    ]).await?;
+    ])?;
 
     let response = context.recv::<ls_types::CompletionResponse>().await?;
 
@@ -625,8 +646,8 @@ async fn snippets_case_sensitive() -> anyhow::Result<()> {
             body: "TODO body".to_string(),
             description: None,
         }],
-        Default::default(),
-        Default::default(),
+        Vec::new(),
+        String::new(),
     );
     context.initialize().await?;
 
@@ -642,13 +663,13 @@ async fn snippets_case_sensitive() -> anyhow::Result<()> {
             }
         }
     ))?)?;
-    context.send(&request).await?;
+    context.send(&request)?;
 
     // lowercase "tod" must not match snippet "TODO" when case-sensitive
     context.send_all(&[
         r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"languageId":"python","text":"tod","uri":"file:///tmp/main.py","version":0}}}"#,
         r#"{"jsonrpc":"2.0","method":"textDocument/completion","params":{"position":{"character":3,"line":0},"textDocument":{"uri":"file:///tmp/main.py"}},"id":3}"#
-    ]).await?;
+    ])?;
 
     let response = context.recv::<ls_types::CompletionResponse>().await?;
     let ls_types::CompletionResponse::Array(items) = response else {
@@ -660,7 +681,7 @@ async fn snippets_case_sensitive() -> anyhow::Result<()> {
     context.send_all(&[
         r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"languageId":"python","text":"TODO","uri":"file:///tmp/main2.py","version":0}}}"#,
         r#"{"jsonrpc":"2.0","method":"textDocument/completion","params":{"position":{"character":4,"line":0},"textDocument":{"uri":"file:///tmp/main2.py"}},"id":3}"#
-    ]).await?;
+    ])?;
 
     let response = context.recv::<ls_types::CompletionResponse>().await?;
     let ls_types::CompletionResponse::Array(items) = response else {
@@ -680,8 +701,8 @@ async fn snippets_inline_by_word_tail() -> anyhow::Result<()> {
             body: "^2".to_string(),
             description: None,
         }],
-        Default::default(),
-        Default::default(),
+        Vec::new(),
+        String::new(),
     );
     context.initialize().await?;
 
@@ -701,12 +722,12 @@ async fn snippets_inline_by_word_tail() -> anyhow::Result<()> {
             }
         }
     ))?)?;
-    context.send(&request).await?;
+    context.send(&request)?;
 
     context.send_all(&[
         r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"languageId":"python","text":"xsq","uri":"file:///tmp/main.py","version":0}}}"#,
         r#"{"jsonrpc":"2.0","method":"textDocument/completion","params":{"position":{"character":3,"line":0},"textDocument":{"uri":"file:///tmp/main.py"}},"id":3}"#
-    ]).await?;
+    ])?;
 
     let response = context.recv::<ls_types::CompletionResponse>().await?;
 
@@ -721,7 +742,7 @@ async fn snippets_inline_by_word_tail() -> anyhow::Result<()> {
             .filter_map(|i| i.text_edit.and_then(|l| match l {
                 ls_types::CompletionTextEdit::InsertAndReplace(t) =>
                     Some((i.filter_text.unwrap_or_default(), t.new_text)),
-                _ => None,
+                ls_types::CompletionTextEdit::Edit(_) => None,
             }))
             .collect::<Vec<_>>(),
         vec![("xsq".to_string(), "^2".to_string())]
@@ -747,8 +768,8 @@ async fn snippets_by_empty_prefix() -> anyhow::Result<()> {
                 description: None,
             },
         ],
-        Default::default(),
-        Default::default(),
+        Vec::new(),
+        String::new(),
     );
     context.initialize().await?;
 
@@ -764,12 +785,12 @@ async fn snippets_by_empty_prefix() -> anyhow::Result<()> {
             }
         }
     ))?)?;
-    context.send(&request).await?;
+    context.send(&request)?;
 
     context.send_all(&[
         r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"languageId":"python","text":"","uri":"file:///tmp/main.py","version":0}}}"#,
         r#"{"jsonrpc":"2.0","method":"textDocument/completion","params":{"position":{"character":0,"line":0},"textDocument":{"uri":"file:///tmp/main.py"}},"id":3}"#
-    ]).await?;
+    ])?;
 
     let response = context.recv::<ls_types::CompletionResponse>().await?;
 
@@ -783,7 +804,7 @@ async fn snippets_by_empty_prefix() -> anyhow::Result<()> {
             .into_iter()
             .filter_map(|i| i.text_edit.and_then(|l| match l {
                 ls_types::CompletionTextEdit::InsertAndReplace(t) => Some(t.new_text),
-                _ => None,
+                ls_types::CompletionTextEdit::Edit(_) => None,
             }))
             .collect::<Vec<_>>(),
         vec!["def main(): pass"]
@@ -795,7 +816,7 @@ async fn snippets_by_empty_prefix() -> anyhow::Result<()> {
 #[test_log::test(tokio::test)]
 async fn unicode_input() -> anyhow::Result<()> {
     let mut context = TestContext::new(
-        Default::default(),
+        Vec::new(),
         vec![
             snippets::UnicodeInputItem {
                 prefix: "alpha".to_string(),
@@ -806,7 +827,7 @@ async fn unicode_input() -> anyhow::Result<()> {
                 body: "β".to_string(),
             },
         ],
-        Default::default(),
+        String::new(),
     );
     context.initialize().await?;
 
@@ -826,12 +847,12 @@ async fn unicode_input() -> anyhow::Result<()> {
             }
         }
     ))?)?;
-    context.send(&request).await?;
+    context.send(&request)?;
 
     context.send_all(&[
         r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"languageId":"python","text":"α+bet","uri":"file:///tmp/main.py","version":0}}}"#,
         r#"{"jsonrpc":"2.0","method":"textDocument/completion","params":{"position":{"character":5,"line":0},"textDocument":{"uri":"file:///tmp/main.py"}},"id":3}"#
-    ]).await?;
+    ])?;
 
     let response = context.recv::<ls_types::CompletionResponse>().await?;
 
@@ -854,10 +875,14 @@ async fn unicode_input() -> anyhow::Result<()> {
 }
 
 #[test_log::test(tokio::test)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "Keep the full LSP exchange in one test"
+)]
 async fn paths() -> anyhow::Result<()> {
     std::fs::create_dir_all("/tmp/scls-test/sub-folder")?;
 
-    let mut context = TestContext::new(Default::default(), Default::default(), "/tmp".to_string());
+    let mut context = TestContext::new(Vec::new(), Vec::new(), "/tmp".to_string());
     context.initialize().await?;
 
     let request = jsonrpc::Request::from_str(&serde_json::to_string(&serde_json::json!(
@@ -876,12 +901,12 @@ async fn paths() -> anyhow::Result<()> {
             }
         }
     ))?)?;
-    context.send(&request).await?;
+    context.send(&request)?;
 
     context.send_all(&[
         r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"languageId":"python","text":"/tmp/scls-test/","uri":"file:///tmp/main.py","version":0}}}"#,
         r#"{"jsonrpc":"2.0","method":"textDocument/completion","params":{"position":{"character":15,"line":0},"textDocument":{"uri":"file:///tmp/main.py"}},"id":3}"#
-    ]).await?;
+    ])?;
 
     let response = context.recv::<ls_types::CompletionResponse>().await?;
 
@@ -903,7 +928,7 @@ async fn paths() -> anyhow::Result<()> {
     context.send_all(&[
         r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"languageId":"python","text":"/tmp/scls-test/su","uri":"file:///tmp/main2.py","version":0}}}"#,
         r#"{"jsonrpc":"2.0","method":"textDocument/completion","params":{"position":{"character":17,"line":0},"textDocument":{"uri":"file:///tmp/main2.py"}},"id":3}"#
-    ]).await?;
+    ])?;
 
     let response = context.recv::<ls_types::CompletionResponse>().await?;
 
@@ -925,7 +950,7 @@ async fn paths() -> anyhow::Result<()> {
     context.send_all(&[
         r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"languageId":"python","text":"~/scls-test/su","uri":"file:///tmp/main3.py","version":0}}}"#,
         r#"{"jsonrpc":"2.0","method":"textDocument/completion","params":{"position":{"character":14,"line":0},"textDocument":{"uri":"file:///tmp/main3.py"}},"id":3}"#
-    ]).await?;
+    ])?;
 
     let response = context.recv::<ls_types::CompletionResponse>().await?;
 
@@ -947,7 +972,7 @@ async fn paths() -> anyhow::Result<()> {
     context.send_all(&[
         r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"languageId":"python","text":"./scls-test/su","uri":"file:///tmp/main4.py","version":0}}}"#,
         r#"{"jsonrpc":"2.0","method":"textDocument/completion","params":{"position":{"character":14,"line":0},"textDocument":{"uri":"file:///tmp/main4.py"}},"id":3}"#
-    ]).await?;
+    ])?;
 
     let response = context.recv::<ls_types::CompletionResponse>().await?;
 
@@ -969,7 +994,7 @@ async fn paths() -> anyhow::Result<()> {
     context.send_all(&[
         r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"languageId":"python","text":"../scls-test/su","uri":"file:///tmp/scls-test/main5.py","version":0}}}"#,
         r#"{"jsonrpc":"2.0","method":"textDocument/completion","params":{"position":{"character":15,"line":0},"textDocument":{"uri":"file:///tmp/scls-test/main5.py"}},"id":3}"#
-    ]).await?;
+    ])?;
 
     let response = context.recv::<ls_types::CompletionResponse>().await?;
 
@@ -993,6 +1018,10 @@ async fn paths() -> anyhow::Result<()> {
 
 #[test_log::test(tokio::test)]
 #[cfg(feature = "citation")]
+#[allow(
+    clippy::too_many_lines,
+    reason = "Keep the full LSP exchange in one test"
+)]
 async fn citations() -> anyhow::Result<()> {
     std::fs::create_dir_all("/tmp/scls-test-citation")?;
 
@@ -1005,7 +1034,7 @@ bibliography: "/tmp/scls-test-citation/test.bib" # could also be surrounded by b
 @b
 "#;
 
-    let bib = r#"
+    let bib = r"
 @online{irfanullah_open_acces_global_south_2021,
 	author = {Irfanullah, Haseeb},
 	title = {{Open Access and Global South}},
@@ -1038,7 +1067,7 @@ bibliography: "/tmp/scls-test-citation/test.bib" # could also be surrounded by b
 	month = may,
 	doi = {10.5281/zenodo.7974116},
 }
-    "#;
+    ";
 
     std::fs::write("/tmp/scls-test-citation/test.bib", bib)?;
 
@@ -1060,42 +1089,40 @@ bibliography: "/tmp/scls-test-citation/test.bib" # could also be surrounded by b
             }
         }
     ))?)?;
-    context.send(&request).await?;
+    context.send(&request)?;
 
-    context
-        .send_all(&[
-            &serde_json::to_string(&serde_json::json!(
-                {
-                    "jsonrpc": "2.0",
-                    "method": "textDocument/didOpen",
-                    "params": {
-                        "textDocument": {
-                            "languageId": "markdown",
-                            "text": doc,
-                            "uri": "file:///tmp/doc.md",
-                            "version":0
-                        }
+    context.send_all(&[
+        &serde_json::to_string(&serde_json::json!(
+            {
+                "jsonrpc": "2.0",
+                "method": "textDocument/didOpen",
+                "params": {
+                    "textDocument": {
+                        "languageId": "markdown",
+                        "text": doc,
+                        "uri": "file:///tmp/doc.md",
+                        "version":0
                     }
                 }
-            ))?,
-            &serde_json::to_string(&serde_json::json!(
-                {
-                    "jsonrpc": "2.0",
-                    "id": 3,
-                    "method": "textDocument/completion",
-                    "params": {
-                        "position": {
-                            "character": 2,
-                            "line": doc.lines().count() - 1
-                        },
-                        "textDocument": {
-                            "uri": "file:///tmp/doc.md"
-                        }
+            }
+        ))?,
+        &serde_json::to_string(&serde_json::json!(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "textDocument/completion",
+                "params": {
+                    "position": {
+                        "character": 2,
+                        "line": doc.lines().count() - 1
+                    },
+                    "textDocument": {
+                        "uri": "file:///tmp/doc.md"
                     }
                 }
-            ))?,
-        ])
-        .await?;
+            }
+        ))?,
+    ])?;
 
     let response = context.recv::<ls_types::CompletionResponse>().await?;
 
@@ -1123,13 +1150,17 @@ bibliography: "/tmp/scls-test-citation/test.bib" # could also be surrounded by b
 
 #[test_log::test(tokio::test)]
 #[cfg(feature = "citation")]
+#[allow(
+    clippy::too_many_lines,
+    reason = "Keep the full LSP exchange in one test"
+)]
 async fn citations_fallback() -> anyhow::Result<()> {
     // Test that citation_fallback_bibfile_path works alongside bibliography in document
     // Completions should come from both sources
     std::fs::create_dir_all("/tmp/scls-test-citation-fallback")?;
 
     // Bibliography file referenced in the document
-    let doc_bib = r#"
+    let doc_bib = r"
 @online{fa_doc_entry_1,
     author = {Doc, Author},
     title = {{Document Entry One}},
@@ -1141,13 +1172,13 @@ async fn citations_fallback() -> anyhow::Result<()> {
     title = {{Document Entry Two}},
     year = {2023},
 }
-    "#;
+    ";
 
     let doc_bib_path = "/tmp/scls-test-citation-fallback/doc.bib";
     std::fs::write(doc_bib_path, doc_bib)?;
 
     // Fallback bibliography file
-    let fallback_bib = r#"
+    let fallback_bib = r"
 @online{fallback_entry_1,
     author = {Fallback, Author},
     title = {{Fallback Entry One}},
@@ -1159,7 +1190,7 @@ async fn citations_fallback() -> anyhow::Result<()> {
     title = {{Fallback Entry Two}},
     year = {2023},
 }
-    "#;
+    ";
 
     let citation_fallback_bibfile_path = "/tmp/scls-test-citation-fallback/fallback.bib";
     std::fs::write(citation_fallback_bibfile_path, fallback_bib)?;
@@ -1184,52 +1215,52 @@ async fn citations_fallback() -> anyhow::Result<()> {
             }
         }
     ))?)?;
-    context.send(&request).await?;
+    context.send(&request)?;
 
     // Document WITH bibliography frontmatter AND fallback configured
-    let doc = format!(r#"
+    let doc = format!(
+        r#"
 ---
 bibliography: "{doc_bib_path}"
 ---
 
 # Heading
 @fa
-"#);
+"#
+    );
 
-    context
-        .send_all(&[
-            &serde_json::to_string(&serde_json::json!(
-                {
-                    "jsonrpc": "2.0",
-                    "method": "textDocument/didOpen",
-                    "params": {
-                        "textDocument": {
-                            "languageId": "markdown",
-                            "text": doc,
-                            "uri": "file:///tmp/doc.md",
-                            "version":0
-                        }
+    context.send_all(&[
+        &serde_json::to_string(&serde_json::json!(
+            {
+                "jsonrpc": "2.0",
+                "method": "textDocument/didOpen",
+                "params": {
+                    "textDocument": {
+                        "languageId": "markdown",
+                        "text": doc,
+                        "uri": "file:///tmp/doc.md",
+                        "version":0
                     }
                 }
-            ))?,
-            &serde_json::to_string(&serde_json::json!(
-                {
-                    "jsonrpc": "2.0",
-                    "id": 3,
-                    "method": "textDocument/completion",
-                    "params": {
-                        "position": {
-                            "character": 3,
-                            "line": doc.lines().count() - 1
-                        },
-                        "textDocument": {
-                            "uri": "file:///tmp/doc.md"
-                        }
+            }
+        ))?,
+        &serde_json::to_string(&serde_json::json!(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "textDocument/completion",
+                "params": {
+                    "position": {
+                        "character": 3,
+                        "line": doc.lines().count() - 1
+                    },
+                    "textDocument": {
+                        "uri": "file:///tmp/doc.md"
                     }
                 }
-            ))?,
-        ])
-        .await?;
+            }
+        ))?,
+    ])?;
 
     let response = context.recv::<ls_types::CompletionResponse>().await?;
 

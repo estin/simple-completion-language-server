@@ -253,6 +253,46 @@ The fallback path supports `~` expansion to your home directory.
 
 For more info, please check #78 and #219
 
+## Workspace layout
+
+The project is split into three crates:
+
+| Crate | Responsibility |
+| --- | --- |
+| `scls-core` | Completion engine, providers, matching, filtering, ranking, cancellation. No LSP dependency |
+| `scls-lsp` | Language Server Protocol adapter and LSP item conversion |
+| `scls` (repository root) | Standalone `simple-completion-language-server` executable |
+
+### Library usage
+
+`scls-core` can be used without an LSP client, for example from an editor,
+TUI application or coding agent:
+
+```rust
+use ropey::Rope;
+use scls_core::{CompletionEngine, CompletionInput, CompletionSettings};
+
+let engine = CompletionEngine::with_default_providers(
+    CompletionSettings {
+        feature_words: true,
+        ..CompletionSettings::default()
+    },
+    Vec::new(), // snippets
+    Vec::new(), // unicode input
+);
+
+let input = CompletionInput::new(Rope::from_str("hello\nhe"), 1, 2)
+    .with_language_id("python")
+    .with_document_path(Some("/tmp/main.py".into()));
+
+let items = engine.complete(input).await?;
+```
+
+Custom providers implement `CompletionProvider` and are registered with
+`CompletionEngine::register_provider`. Providers operate on `CompletionContext`
+and return `CompletionItem` values with core-owned ranges and kinds. Runtime
+cancellation is available through `Cancellation`.
+
 ### Similar projects
 
 - [erasin/hx-lsp](https://github.com/erasin/hx-lsp)

@@ -18,6 +18,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
+name = "async-trait"
+version = "0.1.92"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "82f6aeea286b8eb4dd3431a1be1b59d290ace00f5bfd8e2a159bc2a05e2c1667"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.2",
+]
+
+[[package]]
 name = "biblatex"
 version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -458,6 +469,55 @@ dependencies = [
 ]
 
 [[package]]
+name = "scls"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "etcetera",
+ "scls-core",
+ "scls-lsp",
+ "tokio",
+ "toml",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
+ "xshell",
+]
+
+[[package]]
+name = "scls-core"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "anyhow",
+ "async-trait",
+ "biblatex",
+ "caseless",
+ "regex-cursor",
+ "ropey",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml",
+ "tracing",
+]
+
+[[package]]
+name = "scls-lsp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ropey",
+ "scls-core",
+ "serde",
+ "serde_json",
+ "test-log",
+ "tokio",
+ "tower-lsp-server",
+ "tracing",
+]
+
+[[package]]
 name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -522,29 +582,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f40ca3c46823713e0d4209592e8d6e826aa57e928f09752619fc696c499637f6"
 dependencies = [
  "lazy_static",
-]
-
-[[package]]
-name = "simple-completion-language-server"
-version = "0.1.0"
-dependencies = [
- "aho-corasick",
- "anyhow",
- "biblatex",
- "caseless",
- "etcetera",
- "regex-cursor",
- "ropey",
- "serde",
- "serde_json",
- "test-log",
- "tokio",
- "toml",
- "tower-lsp-server",
- "tracing",
- "tracing-appender",
- "tracing-subscriber",
- "xshell",
 ]
 
 [[package]]
